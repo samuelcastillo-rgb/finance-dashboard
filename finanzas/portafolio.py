@@ -129,3 +129,118 @@ def simular_compra(lotes, ticker, cantidad, precio, variacion_pct=0.0):
         'con_compra': con_compra,
         'delta_ganancia': con_compra['ganancia'] - sin_compra['ganancia'],
     }
+
+
+# ------------------------------------------------------------------------------
+# Ventas: cada fila es la parte de UNA compra que se vendió (si una venta toma acciones
+# de varias compras, queda una fila por compra, cada una con su propio costo).
+# ------------------------------------------------------------------------------
+COLUMNAS_VENTAS = ['Ticker', 'Fecha_Compra', 'Precio_Compra', 'Fecha_Venta', 'Precio_Venta', 'Cantidad']
+TOLERANCIA = 1e-9
+
+
+def ventas_vacias():
+    return pd.DataFrame({
+        'Ticker': pd.Series(dtype='object'),
+        'Fecha_Compra': pd.Series(dtype='object'),
+        'Precio_Compra': pd.Series(dtype='float64'),
+        'Fecha_Venta': pd.Series(dtype='object'),
+        'Precio_Venta': pd.Series(dtype='float64'),
+        'Cantidad': pd.Series(dtype='float64'),
+    })
+
+
+def _fechas(serie):
+    fechas = pd.to_datetime(serie, errors='coerce')
+    fechas = fechas.where((fechas >= '1950-01-01') & (fechas <= pd.Timestamp.today()))
+    return fechas.dt.date.astype('object').where(fechas.notna(), None)
+
+
+def limpiar_ventas(df):
+    """Normaliza la tabla de ventas: tickers en mayúsculas, fechas como date (la de compra
+    puede faltar) y descarta filas sin ticker, sin fecha de venta o con precios o cantidad <= 0."""
+    if df is None or len(df) == 0:
+        return ventas_vacias()
+    df = df.reindex(columns=COLUMNAS_VENTAS).copy()
+    df['Ticker'] = df['Ticker'].astype('string').str.strip().str.upper()
+    for col in ('Precio_Compra', 'Precio_Venta', 'Cantidad'):
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+    df['Fecha_Compra'] = _fechas(df['Fecha_Compra'])
+    df['Fecha_Venta'] = _fechas(df['Fecha_Venta'])
+    validas = ((df['Ticker'].fillna('') != '') & df['Fecha_Venta'].notna() & (df['Precio_Compra'] > 0)
+               & (df['Precio_Venta'] > 0) & (df['Cantidad'] > 0))
+    df = df[validas].copy()
+    df['Ticker'] = df['Ticker'].astype(str)
+    return df.reset_index(drop=True)
+
+
+def valorar_ventas(ventas):
+    """Agrega a cada venta su costo, ingreso, ganancia realizada (USD y %) y los días que se tuvo."""
+    v = limpiar_ventas(ventas)
+    v['Costo_USD'] = v['Precio_Compra'] * v['Cantidad']
+    v['Ingreso_USD'] = v['Precio_Venta'] * v['Cantidad']
+    v['Ganancia_USD'] = v['Ingreso_USD'] - v['Costo_USD']
+    v['Ganancia_%'] = v['Ganancia_USD'] / v['Costo_USD'] * 100
+    compra = pd.to_datetime(v['Fecha_Compra'], errors='coerce')
+    venta = pd.to_datetime(v['Fecha_Venta'], errors='coerce')
+    v['Dias'] = (venta - compra).dt.days.astype('Float64')
+    return v
+
+
+def totales_ventas(ventas):
+    """Ganancia realizada total y su desglose."""
+    v = valorar_ventas(ventas)
+    costo, ingreso = float(v['Costo_USD'].sum()), float(v['Ingreso_USD'].sum())
+    ganancia = ingreso - costo
+    return {
+        'costo': costo,
+        'ingreso': ingreso,
+        'ganancia': ganancia,
+        'ganancia_pct': ganancia / costo * 100 if costo > 0 else np.nan,
+        'n_ventas': len(v),
+        'ganadoras': int((v['Ganancia_USD'] > 0).sum()),
+        'perdedoras': int((v['Ganancia_USD'] < 0).sum()),
+    }
+
+
+def lotes_de(posiciones, ticker):
+    """Compras de `ticker` en el orden en que se venderían con FIFO (la más antigua primero;
+    las que no tienen fecha, al final). Conserva el índice de `posiciones`."""
+    p = limpiar_posiciones(posiciones)
+    lotes = p[p['Ticker'] == str(ticker).strip().upper()].copy()
+    lotes['_orden'] = pd.to_datetime(lotes['Fecha'], errors='coerce')
+    return lotes.sort_values('_orden', na_position='last', kind='stable').drop(columns='_orden')
+
+
+def registrar_venta(posiciones, ticker, cantidad, precio_venta, fecha_venta, lotes=None):
+    """Vende `cantidad` de `ticker` a `precio_venta` el `fecha_venta`.
+
+    Toma las acciones de las compras en el orden de `lotes` (índices de las filas de
+    `posiciones` limpias) o, si no se da, de la más antigua a la más nueva (FIFO). Una compra
+    vendida por completo desaparece; una vendida en parte queda con la cantidad restante.
+
+    Devuelve (posiciones restantes, filas nuevas de ventas). Lanza ValueError si no alcanza."""
+    ticker = str(ticker).strip().upper()
+    p = limpiar_posiciones(posiciones)
+    if not (cantidad > 0) or not (precio_venta > 0):
+        raise ValueError('La cantidad y el precio de venta deben ser mayores que 0.')
+    if lotes is None:
+        orden = list(lotes_de(p, ticker).index)
+    else:
+        orden = [i for i in lotes if i in p.index and p.loc[i, 'Ticker'] == ticker]
+    disponible = float(p.loc[orden, 'Cantidad'].sum())
+    if cantidad > disponible + TOLERANCIA:
+        raise ValueError(f'Solo tienes {disponible:,.4g} de {ticker} en las compras elegidas.')
+
+    filas, pendiente = [], float(cantidad)
+    for i in orden:
+        if pendiente <= TOLERANCIA:
+            break
+        tomada = min(pendiente, float(p.loc[i, 'Cantidad']))
+        filas.append({'Ticker': ticker, 'Fecha_Compra': p.loc[i, 'Fecha'],
+                      'Precio_Compra': float(p.loc[i, 'Precio_Compra']), 'Fecha_Venta': fecha_venta,
+                      'Precio_Venta': float(precio_venta), 'Cantidad': tomada})
+        p.loc[i, 'Cantidad'] = float(p.loc[i, 'Cantidad']) - tomada
+        pendiente -= tomada
+    restantes = p[p['Cantidad'] > TOLERANCIA].reset_index(drop=True)
+    return restantes, limpiar_ventas(pd.DataFrame(filas))

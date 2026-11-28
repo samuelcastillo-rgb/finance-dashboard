@@ -1,6 +1,7 @@
-"""Pestaña "Mi portafolio": compras guardadas, valoración, gráficas y simulador.
+"""Pestaña "Mi portafolio": compras guardadas, ventas, valoración, gráficas y simulador.
 
-Los cálculos viven en finanzas/portafolio.py; las compras se guardan en la base (tabla posiciones).
+Los cálculos viven en finanzas/portafolio.py; las compras y las ventas se guardan en la base
+(tablas posiciones y ventas).
 """
 import hmac
 from datetime import date
@@ -81,6 +82,184 @@ def editor_posiciones():
     return limpias
 
 
+def _md(texto):
+    """Escapa los «$» para que Markdown no los tome como fórmulas."""
+    return texto.replace('$', '\\$')
+
+
+def _fecha_texto(f):
+    return f.strftime('%d/%m/%Y') if f is not None and pd.notna(f) else 'sin fecha'
+
+
+def cargar_ventas_sesion():
+    """Ventas registradas: se leen de la base una vez por sesión."""
+    if 'ventas' not in st.session_state:
+        try:
+            guardadas = almacenamiento.cargar_ventas()
+        except Exception as e:
+            st.error(f"No se pudieron leer las ventas guardadas: {e}")
+            guardadas = None
+        st.session_state.ventas = pf.limpiar_ventas(guardadas)
+        st.session_state.version_editor_ventas = 0
+    return st.session_state.ventas
+
+
+def seccion_vender(hay_cambios, precios):
+    """Formulario «Vender»: descuenta las acciones de las compras y registra la ganancia realizada."""
+    with st.container(border=True):
+        titulo_seccion("💸 Vender",
+                       "Registra una venta: se descuenta de tus compras y se guarda la ganancia o pérdida "
+                       "realizada con el precio de compra de cada una.")
+        posiciones = st.session_state.posiciones
+        if posiciones.empty:
+            st.caption("No tienes compras guardadas para vender.")
+            return
+        if hay_cambios:
+            st.info("Guarda los cambios de la tabla de compras antes de registrar una venta.")
+            return
+
+        c1, c2, c3, c4 = st.columns(4)
+        ticker = c1.selectbox("Ticker", list(dict.fromkeys(posiciones['Ticker'])), key='venta_ticker')
+        lotes = pf.lotes_de(posiciones, ticker)
+        fifo, elegir = "Las más antiguas primero", "Elegir compras"
+        metodo = st.radio("¿De qué compras salen las acciones?", [fifo, elegir], horizontal=True,
+                          key='venta_metodo',
+                          help="Si vendiste exactamente lo de ciertas compras, elígelas. Se toman en el orden "
+                               "en que las selecciones.")
+        orden = None
+        if metodo == elegir:
+            orden = st.multiselect(
+                "Compras", list(lotes.index), key=f'venta_lotes_{ticker}',
+                format_func=lambda i: (f"{_fecha_texto(lotes.loc[i, 'Fecha'])} · {lotes.loc[i, 'Cantidad']:,.4g} "
+                                       f"a {_usd(lotes.loc[i, 'Precio_Compra'])}"))
+            disponible = float(lotes.loc[orden, 'Cantidad'].sum()) if orden else 0.0
+        else:
+            disponible = float(lotes['Cantidad'].sum())
+        cantidad = c2.number_input(f"Cantidad (tienes {disponible:,.4g})", min_value=0.0,
+                                   value=disponible, step=1.0, format='%.4f',
+                                   key=f'venta_cantidad_{ticker}_{metodo}_{disponible}')
+        precio = c3.number_input("Precio de venta (USD)", min_value=0.0, value=float(precios.get(ticker) or 0.0),
+                                 step=1.0, format='%.2f', key=f'venta_precio_{ticker}',
+                                 help="Por defecto, el último precio disponible.")
+        fecha = c4.date_input("Fecha de venta", value=date.today(), min_value=date(1950, 1, 1),
+                              max_value=date.today(), format='DD/MM/YYYY', key='venta_fecha')
+
+        if metodo == elegir and not orden:
+            st.caption("Elige de qué compras salen las acciones.")
+            return
+        try:
+            restantes, nuevas = pf.registrar_venta(posiciones, ticker, cantidad, precio, fecha, orden)
+        except ValueError as e:
+            st.warning(str(e))
+            return
+        t = pf.totales_ventas(nuevas)
+        detalle = " + ".join(f"{f.Cantidad:,.4g} comprada{'s' if f.Cantidad != 1 else ''} a "
+                             f"{_usd(f.Precio_Compra)} ({_fecha_texto(f.Fecha_Compra)})"
+                             for f in nuevas.itertuples())
+        texto = "Ganancia realizada" if t['ganancia'] >= 0 else "Pérdida realizada"
+        st.markdown(_md(f"**{texto}: {_usd(t['ganancia'], signo=True)} ({_pct(t['ganancia_pct'])})** · "
+                        f"recibes {_usd(t['ingreso'])} por {cantidad:,.4g} {ticker} · costo {_usd(t['costo'])}  \n"
+                        f"Sale de: {detalle}"))
+        if st.button("Registrar venta", type='primary', key='venta_registrar'):
+            ventas = pd.concat([cargar_ventas_sesion(), nuevas], ignore_index=True)
+            try:
+                if st.session_state.posiciones_en_base:
+                    almacenamiento.guardar_venta(restantes, ventas)
+            except Exception as e:
+                st.error(f"No se pudo guardar la venta: {e}")
+                return
+            st.session_state.posiciones = restantes
+            st.session_state.version_editor += 1
+            st.session_state.ventas = pf.limpiar_ventas(ventas)
+            st.session_state.version_editor_ventas += 1
+            st.session_state.pop('venta_metodo', None)     # la próxima venta vuelve a empezar en FIFO
+            st.session_state.aviso_portafolio = _md(f"Venta registrada: {cantidad:,.4g} {ticker} a {_usd(precio)} · "
+                                                    f"{texto.lower()} {_usd(t['ganancia'], signo=True)}.")
+            st.rerun()
+
+
+def seccion_ventas():
+    """Ventas realizadas: ganancia o pérdida ya cobrada, tabla y edición a mano."""
+    ventas = cargar_ventas_sesion()
+    with st.container(border=True):
+        titulo_seccion("Ventas realizadas",
+                       "Ganancia o pérdida ya realizada: no cambia con el precio de mercado. Cada fila es la "
+                       "parte de una compra que vendiste.")
+        if ventas.empty:
+            st.caption("Todavía no hay ventas. Usa «Vender» o agrégalas a mano abajo (por ejemplo, las que ya "
+                       "quitaste de la tabla de compras).")
+        else:
+            t = pf.totales_ventas(ventas)
+            v = pf.valorar_ventas(ventas)
+            anio = date.today().year
+            del_anio = v[pd.to_datetime(v['Fecha_Venta']).dt.year == anio]
+            mostrar_kpis([
+                ("Ganancia realizada", _usd(t['ganancia'], signo=True), _pct(t['ganancia_pct']) + " sobre el costo"),
+                (f"Realizada en {anio}", _usd(float(del_anio['Ganancia_USD'].sum()), signo=True),
+                 f"{len(del_anio)} venta{'s' if len(del_anio) != 1 else ''}"),
+                ("Recibido por ventas", _usd(t['ingreso']), f"costo {_usd(t['costo'])}"),
+                ("Ventas", str(t['n_ventas']), f"{t['ganadoras']} con ganancia · {t['perdedoras']} con pérdida"),
+            ])
+            st.write("")
+            vista = v.sort_values('Fecha_Venta', ascending=False)[
+                ['Ticker', 'Fecha_Compra', 'Fecha_Venta', 'Dias', 'Cantidad', 'Precio_Compra', 'Precio_Venta',
+                 'Costo_USD', 'Ingreso_USD', 'Ganancia_USD', 'Ganancia_%']].rename(columns={
+                    'Fecha_Compra': 'Fecha compra', 'Fecha_Venta': 'Fecha venta', 'Dias': 'Días',
+                    'Precio_Compra': 'Precio compra', 'Precio_Venta': 'Precio venta', 'Costo_USD': 'Costo',
+                    'Ingreso_USD': 'Recibido', 'Ganancia_USD': 'Ganancia USD', 'Ganancia_%': 'Ganancia %'})
+            estilo = vista.style.format({
+                'Fecha compra': lambda f: _fecha_texto(f) if f is not None and pd.notna(f) else '—',
+                'Fecha venta': _fecha_texto, 'Días': '{:,.0f}', 'Cantidad': '{:,.4g}',
+                'Precio compra': '${:,.2f}', 'Precio venta': '${:,.2f}', 'Costo': '${:,.2f}',
+                'Recibido': '${:,.2f}', 'Ganancia USD': '{:+,.2f}', 'Ganancia %': '{:+.2f}%'}, na_rep='—')
+            estilo = _mapear(estilo, _color_variacion, ['Ganancia USD', 'Ganancia %'])
+            st.dataframe(estilo, hide_index=True, width='stretch')
+            por_ticker = v.groupby('Ticker', as_index=False)[['Costo_USD', 'Ganancia_USD']].sum()
+            por_ticker['Ganancia_%'] = por_ticker['Ganancia_USD'] / por_ticker['Costo_USD'] * 100
+            if len(por_ticker) > 1:
+                st.plotly_chart(grafico_ganancia_por_ticker(por_ticker), width='stretch', key='gan_ventas')
+
+        with st.expander("Agregar o corregir ventas a mano"):
+            para_editor = ventas.copy()
+            for col in ('Fecha_Compra', 'Fecha_Venta'):
+                para_editor[col] = pd.to_datetime(para_editor[col], errors='coerce')
+            editado = st.data_editor(
+                para_editor, num_rows='dynamic', hide_index=True, width='stretch',
+                key=f"editor_ventas_{st.session_state.version_editor_ventas}",
+                column_config={
+                    'Ticker': st.column_config.TextColumn('Ticker', required=True),
+                    'Fecha_Compra': st.column_config.DateColumn('Fecha de compra', format='DD/MM/YYYY',
+                                                                min_value=date(1950, 1, 1), max_value=date.today()),
+                    'Precio_Compra': st.column_config.NumberColumn('Precio de compra (USD)', min_value=0.0,
+                                                                   format='%.2f', required=True),
+                    'Fecha_Venta': st.column_config.DateColumn('Fecha de venta', format='DD/MM/YYYY', required=True,
+                                                               min_value=date(1950, 1, 1), max_value=date.today()),
+                    'Precio_Venta': st.column_config.NumberColumn('Precio de venta (USD)', min_value=0.0,
+                                                                  format='%.2f', required=True),
+                    'Cantidad': st.column_config.NumberColumn('Cantidad', min_value=0.0, format='%.4f',
+                                                              required=True),
+                })
+            limpias = pf.limpiar_ventas(editado)
+            hay_cambios = not limpias.equals(ventas)
+            st.caption("Editar aquí no cambia tus compras: sirve para registrar ventas que ya quitaste de la tabla "
+                       "de compras o para corregir una venta.")
+            if st.button('💾 Guardar ventas', disabled=not hay_cambios, key='guardar_ventas'):
+                try:
+                    if st.session_state.posiciones_en_base:
+                        almacenamiento.guardar_ventas(limpias)
+                    st.session_state.ventas = limpias
+                    st.session_state.version_editor_ventas += 1
+                    incompletas = len(editado.dropna(how='all')) - len(limpias)
+                    st.session_state.aviso_ventas = (
+                        f"Ventas guardadas ({len(limpias)})."
+                        + (f" Se descartaron {incompletas} filas incompletas." if incompletas > 0 else ""))
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"No se pudieron guardar las ventas: {e}")
+            if st.session_state.get('aviso_ventas'):
+                st.success(st.session_state.pop('aviso_ventas'))
+
+
 def mostrar_montecarlo(resumen):
     """Simulación Monte Carlo del valor futuro de la cartera (motor en Rust + WebAssembly)."""
     with st.container(border=True):
@@ -106,11 +285,13 @@ def mostrar_portafolio():
                    "Agrega `[portafolio]` y `clave = \"...\"` en los secrets para protegerla.")
     posiciones = editor_posiciones()
     if not st.session_state.posiciones_en_base:
-        st.info("No hay base de datos configurada: las compras se pierden al cerrar la app.")
+        st.info("No hay base de datos configurada: las compras y ventas se pierden al cerrar la app.")
+    hay_cambios = not posiciones.equals(pf.limpiar_posiciones(st.session_state.posiciones))
 
-    tickers = tuple(dict.fromkeys(posiciones['Ticker']))
+    tickers = tuple(dict.fromkeys(list(posiciones['Ticker']) + list(st.session_state.posiciones['Ticker'])))
     precios, fecha_precios = precios_recientes(tickers)
     lotes = pf.valorar_lotes(posiciones, precios)
+    seccion_vender(hay_cambios, precios)
 
     # --- Resumen de la cartera ---
     if not lotes.empty:
@@ -181,6 +362,8 @@ def mostrar_portafolio():
     else:
         st.info("Agrega tus compras en la tabla de arriba para ver el valor, la ganancia y la distribución "
                 "de tu cartera. El simulador de abajo funciona aunque todavía no tengas compras.")
+
+    seccion_ventas()
 
     # --- Simulador de compra ---
     with st.container(border=True):
