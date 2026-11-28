@@ -20,8 +20,8 @@
 # proceso diario scripts/actualizar_datos.py (GitHub Action). La app los lee de aquí en vez
 # de consultar a Yahoo en cada visita.
 #
-# También guarda las compras del portafolio personal (tabla posiciones). Estas
-# solo se guardan en la base, nunca en un archivo del repositorio (que es público).
+# También guarda las compras y las ventas del portafolio personal (tablas posiciones y
+# ventas). Solo se guardan en la base, nunca en un archivo del repositorio (que es público).
 #
 # Y la frontera eficiente de ETFs y de acciones (tabla fronteras) que calcula el
 # optimizador en Rust durante el proceso diario.
@@ -99,6 +99,18 @@ CREATE TABLE IF NOT EXISTS posiciones (
 )
 """
 
+SQL_CREAR_TABLA_VENTAS = """
+CREATE TABLE IF NOT EXISTS ventas (
+    orden         INTEGER          NOT NULL PRIMARY KEY,
+    simbolo       TEXT             NOT NULL,
+    fecha_compra  DATE,
+    precio_compra DOUBLE PRECISION NOT NULL,
+    fecha_venta   DATE             NOT NULL,
+    precio_venta  DOUBLE PRECISION NOT NULL,
+    cantidad      DOUBLE PRECISION NOT NULL
+)
+"""
+
 SQL_CREAR_TABLA_FRONTERAS = """
 CREATE TABLE IF NOT EXISTS fronteras (
     tipo        TEXT      NOT NULL PRIMARY KEY,
@@ -131,6 +143,7 @@ def _conexion():
         s.execute(text(SQL_CREAR_TABLA_PRECIOS))
         s.execute(text(SQL_CREAR_TABLA_METRICAS))
         s.execute(text(SQL_CREAR_TABLA_POSICIONES))
+        s.execute(text(SQL_CREAR_TABLA_VENTAS))
         s.execute(text(SQL_CREAR_TABLA_FRONTERAS))
         s.commit()
     return conn
@@ -427,20 +440,69 @@ def cargar_posiciones():
                         columns=['Ticker', 'Fecha', 'Precio_Compra', 'Cantidad'])
 
 
-def guardar_posiciones(posiciones):
-    """Reemplaza todas las compras guardadas por `posiciones` (en una transacción)."""
+def _escribir_posiciones(s, posiciones):
     filas = [
         {'orden': i, 'simbolo': str(f.Ticker), 'fecha': f.Fecha if pd.notna(f.Fecha) else None,
          'precio': float(f.Precio_Compra), 'cantidad': float(f.Cantidad)}
         for i, f in enumerate(posiciones.itertuples(index=False))
     ]
+    s.execute(text('DELETE FROM posiciones'))
+    if filas:
+        s.execute(text(
+            'INSERT INTO posiciones (orden, simbolo, fecha, precio, cantidad) '
+            'VALUES (:orden, :simbolo, :fecha, :precio, :cantidad)'
+        ), filas)
+
+
+def _escribir_ventas(s, ventas):
+    filas = [
+        {'orden': i, 'simbolo': str(f.Ticker), 'fecha_compra': f.Fecha_Compra if pd.notna(f.Fecha_Compra) else None,
+         'precio_compra': float(f.Precio_Compra), 'fecha_venta': f.Fecha_Venta,
+         'precio_venta': float(f.Precio_Venta), 'cantidad': float(f.Cantidad)}
+        for i, f in enumerate(ventas.itertuples(index=False))
+    ]
+    s.execute(text('DELETE FROM ventas'))
+    if filas:
+        s.execute(text(
+            'INSERT INTO ventas (orden, simbolo, fecha_compra, precio_compra, fecha_venta, precio_venta, cantidad) '
+            'VALUES (:orden, :simbolo, :fecha_compra, :precio_compra, :fecha_venta, :precio_venta, :cantidad)'
+        ), filas)
+
+
+def guardar_posiciones(posiciones):
+    """Reemplaza todas las compras guardadas por `posiciones` (en una transacción)."""
     with _conexion().session as s:
-        s.execute(text('DELETE FROM posiciones'))
-        if filas:
-            s.execute(text(
-                'INSERT INTO posiciones (orden, simbolo, fecha, precio, cantidad) '
-                'VALUES (:orden, :simbolo, :fecha, :precio, :cantidad)'
-            ), filas)
+        _escribir_posiciones(s, posiciones)
+        s.commit()
+
+
+def cargar_ventas():
+    """DataFrame con las ventas registradas (columnas de finanzas.portafolio.COLUMNAS_VENTAS),
+    o None si no hay base configurada."""
+    if not hay_base_de_datos():
+        return None
+    with _conexion().session as s:
+        filas = s.execute(text(
+            'SELECT simbolo, fecha_compra, precio_compra, fecha_venta, precio_venta, cantidad '
+            'FROM ventas ORDER BY orden'
+        )).fetchall()
+    return pd.DataFrame([tuple(f) for f in filas], columns=['Ticker', 'Fecha_Compra', 'Precio_Compra',
+                                                            'Fecha_Venta', 'Precio_Venta', 'Cantidad'])
+
+
+def guardar_ventas(ventas):
+    """Reemplaza todas las ventas guardadas por `ventas` (en una transacción)."""
+    with _conexion().session as s:
+        _escribir_ventas(s, ventas)
+        s.commit()
+
+
+def guardar_venta(posiciones, ventas):
+    """Guarda juntas las compras que quedan y las ventas después de vender: o se guardan
+    las dos o ninguna."""
+    with _conexion().session as s:
+        _escribir_posiciones(s, posiciones)
+        _escribir_ventas(s, ventas)
         s.commit()
 
 

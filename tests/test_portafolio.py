@@ -54,3 +54,60 @@ def test_simular_compra_sin_cartera():
     sim = pf.simular_compra(pf.valorar_lotes(None, {}), 'SPY', cantidad=2, precio=100.0)
     assert sim['sin_compra']['valor'] == 0
     assert sim['con_compra']['peso_ticker_pct'] == pytest.approx(100.0)
+
+
+def _cartera():
+    return pf.limpiar_posiciones(pd.DataFrame({
+        'Ticker': ['VOO', 'AAPL', 'VOO', 'VOO'],
+        'Fecha': ['2025-03-01', '2024-06-01', '2024-01-10', None],
+        'Precio_Compra': [500.0, 200.0, 400.0, 450.0],
+        'Cantidad': [2.0, 5.0, 3.0, 1.0],
+    }))
+
+
+def test_venta_fifo_parte_compras():
+    # FIFO: primero la compra de 2024-01-10 (3 a 400), luego la de 2025-03-01 (2 a 500)
+    restantes, ventas = pf.registrar_venta(_cartera(), 'voo', 4, 600.0, '2026-11-20')
+    assert ventas['Precio_Compra'].tolist() == [400.0, 500.0]
+    assert ventas['Cantidad'].tolist() == [3.0, 1.0]
+    v = pf.valorar_ventas(ventas)
+    assert v['Ganancia_USD'].sum() == pytest.approx(3 * 200 + 1 * 100)
+    voo = restantes[restantes['Ticker'] == 'VOO']
+    # Queda 1 de la compra de 2025 y la compra sin fecha completa; AAPL no se toca
+    assert sorted(zip(voo['Precio_Compra'], voo['Cantidad'], strict=True)) == [(450.0, 1.0), (500.0, 1.0)]
+    assert restantes[restantes['Ticker'] == 'AAPL']['Cantidad'].tolist() == [5.0]
+
+
+def test_venta_de_compras_elegidas():
+    cartera = _cartera()
+    nueva = cartera.index[cartera['Precio_Compra'] == 500.0][0]
+    restantes, ventas = pf.registrar_venta(cartera, 'VOO', 2, 450.0, '2026-11-20', lotes=[nueva])
+    assert ventas['Precio_Compra'].tolist() == [500.0]
+    assert pf.totales_ventas(ventas)['ganancia'] == pytest.approx(-100.0)
+    assert 500.0 not in restantes['Precio_Compra'].tolist()   # la compra se vendió completa
+    assert len(restantes) == 3
+
+
+def test_venta_mayor_a_lo_disponible():
+    with pytest.raises(ValueError, match='Solo tienes'):
+        pf.registrar_venta(_cartera(), 'VOO', 7, 600.0, '2026-11-20')
+    with pytest.raises(ValueError, match='Solo tienes'):
+        pf.registrar_venta(_cartera(), 'MSFT', 1, 600.0, '2026-11-20')
+
+
+def test_ventas_a_mano_y_totales():
+    ventas = pd.DataFrame({
+        'Ticker': ['nvda', 'TSLA', '', 'AMD'],
+        'Fecha_Compra': ['2025-01-02', None, '2025-01-01', '2025-01-01'],
+        'Precio_Compra': [100.0, 300.0, 10.0, 0.0],
+        'Fecha_Venta': ['2026-11-25', '2026-11-25', '2026-11-25', '2026-11-25'],
+        'Precio_Venta': [150.0, 240.0, 20.0, 50.0],
+        'Cantidad': [10.0, 2.0, 1.0, 1.0],
+    })
+    v = pf.valorar_ventas(ventas)
+    assert v['Ticker'].tolist() == ['NVDA', 'TSLA']           # sin ticker y sin precio de compra: fuera
+    assert v['Dias'].iloc[0] == 692 and pd.isna(v['Dias'].iloc[1])
+    t = pf.totales_ventas(ventas)
+    assert t['ganancia'] == pytest.approx(500 - 120)
+    assert (t['ganadoras'], t['perdedoras'], t['n_ventas']) == (1, 1, 2)
+    assert pf.totales_ventas(pf.ventas_vacias())['ganancia'] == 0
