@@ -8,12 +8,13 @@
 .controles { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; margin-bottom: 12px; }
 .campo { display: flex; flex-direction: column; gap: 4px; min-width: 130px; flex: 1 1 130px; max-width: 240px; }
 .campo-titulo { font-size: 12px; font-weight: 600; opacity: .7; }
-select, .boton {
+input[type="number"] { cursor: text; font-variant-numeric: tabular-nums; }
+select, .boton, input[type="number"] {
   font: inherit; color: inherit; padding: 7px 10px; border-radius: 8px; cursor: pointer;
   background: color-mix(in srgb, currentColor 6%, transparent);
   border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
 }
-select:hover, select:focus, .boton:hover, .boton:focus-visible { border-color: #1dbe83; outline: none; }
+input[type="number"]:hover, input[type="number"]:focus, select:hover, select:focus, .boton:hover, .boton:focus-visible { border-color: #1dbe83; outline: none; }
 option { color: #0F172A; background: #fff; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .kpi {
@@ -45,6 +46,7 @@ option { color: #0F172A; background: #fff; }
 .leyenda:empty { display: none; }
 .leyenda-item { display: inline-flex; align-items: center; gap: 6px; }
 .muestra-linea { width: 18px; height: 3px; border-radius: 2px; display: inline-block; }
+.muestra-referencia { width: 18px; height: 0; border-top: 2px dashed currentColor; opacity: .6; display: inline-block; }
 .muestra-banda { width: 18px; height: 10px; border-radius: 3px; display: inline-block; }
 .pie { font-size: 12px; opacity: .65; margin-top: 8px; min-height: 16px; }
 .tooltip {

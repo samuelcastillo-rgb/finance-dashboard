@@ -1,4 +1,5 @@
-//! Simulación Monte Carlo del valor de un portafolio (compra y mantén).
+//! Simulación Monte Carlo del valor de un portafolio (compra y mantén, con aportes
+//! mensuales opcionales repartidos en partes iguales entre los activos).
 //!
 //! Se compila a WebAssembly (`wasm32-unknown-unknown`) y el componente TypeScript de
 //! `componentes/montecarlo/src` lo ejecuta en el navegador: Python solo manda los
@@ -18,6 +19,8 @@
 pub const PERCENTILES: [f64; 5] = [5.0, 25.0, 50.0, 75.0, 95.0];
 /// Barras del histograma del valor final.
 pub const N_BINS: usize = 40;
+/// Días hábiles entre dos aportes (≈ 1 mes).
+pub const DIAS_MES: usize = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modelo {
@@ -32,6 +35,9 @@ pub struct Entrada<'a> {
     pub n_activos: usize,
     pub pesos: &'a [f64],
     pub valor_inicial: f64,
+    /// Dinero que se agrega cada `DIAS_MES` días, repartido en partes iguales entre los
+    /// activos (0 = sin aportes).
+    pub aporte_mensual: f64,
     /// Días hábiles a simular (252 ≈ 1 año).
     pub dias: usize,
     /// Cada cuántos días se guarda un punto de la gráfica (21 ≈ 1 mes).
@@ -46,13 +52,15 @@ pub struct Estadisticas {
     pub media: f64,
     /// Valor final en los percentiles de `PERCENTILES`.
     pub percentiles: [f64; 5],
-    /// Fracción de escenarios que terminan por debajo del valor inicial (0 a 1).
+    /// Fracción de escenarios que terminan por debajo de lo invertido (valor inicial más
+    /// aportes) (0 a 1).
     pub prob_perdida: f64,
-    /// Valor en riesgo al 95 %: pérdida (USD) del escenario del percentil 5.
+    /// Valor en riesgo al 95 %: pérdida (USD) del escenario del percentil 5 frente a lo invertido.
     pub var95: f64,
     /// Pérdida esperada (USD) en el peor 5 % de los escenarios.
     pub cvar95: f64,
     /// Caída máxima desde un pico (%), en la mediana y en el percentil 95 de los escenarios.
+    /// Se mide sobre el valor por unidad (como el de un fondo), así los aportes no la esconden.
     pub caida_max_mediana: f64,
     pub caida_max_p95: f64,
 }
@@ -64,6 +72,8 @@ pub struct Resultado {
     /// Valor del portafolio en cada percentil, por punto.
     pub bandas: Vec<[f64; 5]>,
     pub finales: Estadisticas,
+    /// Total invertido al final: valor inicial más todos los aportes.
+    pub invertido: f64,
     /// Histograma del valor final: límites y conteo por barra.
     pub hist_desde: f64,
     pub hist_hasta: f64,
@@ -270,6 +280,9 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
     if !(e.valor_inicial.is_finite() && e.valor_inicial > 0.0) {
         return Err("valor inicial inválido");
     }
+    if !(e.aporte_mensual.is_finite() && e.aporte_mensual >= 0.0) {
+        return Err("aporte mensual inválido");
+    }
     let suma_pesos: f64 = e.pesos.iter().sum();
     if !(suma_pesos.is_finite() && suma_pesos > 0.0)
         || e.pesos.iter().any(|p| !p.is_finite() || *p < 0.0)
@@ -283,11 +296,16 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
         .map(|p| p / suma_pesos * e.valor_inicial)
         .collect();
 
+    let aporte_por_activo = e.aporte_mensual / n as f64;
+    let n_aportes = e.dias / DIAS_MES;
+    let invertido = e.valor_inicial + e.aporte_mensual * n_aportes as f64;
+
     // Modelo normal: media y factor de Cholesky de los rendimientos logarítmicos,
-    // escalados al tamaño del paso.
+    // escalados al tamaño del paso (que debe caer en los días de aporte).
     let paso = if e.modelo == Modelo::Normal
         && e.dias.is_multiple_of(PASO_NORMAL)
         && e.cada.is_multiple_of(PASO_NORMAL)
+        && DIAS_MES.is_multiple_of(PASO_NORMAL)
     {
         PASO_NORMAL
     } else {
@@ -318,7 +336,10 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
 
     for s in 0..e.n_sims {
         activos.copy_from_slice(&iniciales);
-        let mut pico = e.valor_inicial;
+        let mut anterior = e.valor_inicial;
+        // Valor por unidad: solo cambia con los rendimientos, no con los aportes.
+        let mut unidad = 1.0;
+        let mut pico = 1.0;
         let mut caida_max: f64 = 0.0;
         valores[s] = e.valor_inicial;
         let mut siguiente_punto = 1;
@@ -343,12 +364,21 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
                     }
                 }
             }
-            let valor: f64 = activos.iter().sum();
-            if valor > pico {
-                pico = valor;
+            let mut valor: f64 = activos.iter().sum();
+            unidad *= valor / anterior;
+            if unidad > pico {
+                pico = unidad;
             } else {
-                caida_max = caida_max.max((pico - valor) / pico);
+                caida_max = caida_max.max((pico - unidad) / pico);
             }
+            // El aporte entra al cierre del día de aporte, en partes iguales por activo.
+            if aporte_por_activo > 0.0 && dia.is_multiple_of(DIAS_MES) {
+                for a in activos.iter_mut() {
+                    *a += aporte_por_activo;
+                }
+                valor += e.aporte_mensual;
+            }
+            anterior = valor;
             if siguiente_punto < n_puntos && puntos[siguiente_punto] == dia {
                 valores[siguiente_punto * e.n_sims + s] = valor;
                 siguiente_punto += 1;
@@ -370,7 +400,7 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
     let media = finales.iter().sum::<f64>() / e.n_sims as f64;
     let percentiles = *bandas.last().unwrap();
     let p5 = percentiles[0];
-    let perdidas = finales.iter().filter(|v| **v < e.valor_inicial).count();
+    let perdidas = finales.iter().filter(|v| **v < invertido).count();
     let cola: Vec<f64> = finales.iter().copied().filter(|v| *v <= p5).collect();
     let media_cola = cola.iter().sum::<f64>() / cola.len().max(1) as f64;
     caidas.sort_unstable_by(f64::total_cmp);
@@ -402,11 +432,12 @@ pub fn simular(e: &Entrada) -> Result<Resultado, &'static str> {
             media,
             percentiles,
             prob_perdida: perdidas as f64 / e.n_sims as f64,
-            var95: e.valor_inicial - p5,
-            cvar95: e.valor_inicial - media_cola,
+            var95: invertido - p5,
+            cvar95: invertido - media_cola,
             caida_max_mediana: percentil_ordenado(&caidas, 50.0),
             caida_max_p95: percentil_ordenado(&caidas, 95.0),
         },
+        invertido,
         hist_desde: desde,
         hist_hasta: hasta,
         hist_conteos: conteos,
@@ -417,9 +448,9 @@ impl Resultado {
     /// Todo el resultado en un solo arreglo de f64 para pasarlo a JavaScript:
     /// `[n_puntos, (día, p5, p25, p50, p75, p95) × n_puntos,
     ///   media, p5, p25, p50, p75, p95, prob_perdida, var95, cvar95, caída_mediana, caída_p95,
-    ///   n_bins, desde, hasta, conteos…]`
+    ///   invertido, n_bins, desde, hasta, conteos…]`
     pub fn aplanar(&self) -> Vec<f64> {
-        let mut v = Vec::with_capacity(1 + self.dias.len() * 6 + 11 + 3 + N_BINS);
+        let mut v = Vec::with_capacity(1 + self.dias.len() * 6 + 12 + 3 + N_BINS);
         v.push(self.dias.len() as f64);
         for (d, b) in self.dias.iter().zip(&self.bandas) {
             v.push(*d);
@@ -435,6 +466,7 @@ impl Resultado {
             f.caida_max_mediana,
             f.caida_max_p95,
         ]);
+        v.push(self.invertido);
         v.push(self.hist_conteos.len() as f64);
         v.push(self.hist_desde);
         v.push(self.hist_hasta);
@@ -483,6 +515,7 @@ pub unsafe extern "C" fn simular_portafolio(
     n_activos: usize,
     pesos: *const f64,
     valor_inicial: f64,
+    aporte_mensual: f64,
     dias: usize,
     cada: usize,
     n_sims: usize,
@@ -497,6 +530,7 @@ pub unsafe extern "C" fn simular_portafolio(
         n_activos,
         pesos: unsafe { std::slice::from_raw_parts(pesos, n_activos) },
         valor_inicial,
+        aporte_mensual,
         dias,
         cada,
         n_sims,
@@ -530,6 +564,7 @@ mod pruebas {
             n_activos: n,
             pesos,
             valor_inicial: 1000.0,
+            aporte_mensual: 0.0,
             dias: 252,
             cada: 21,
             n_sims: 2000,
@@ -645,6 +680,62 @@ mod pruebas {
     }
 
     #[test]
+    fn aportes_mensuales() {
+        // Sin rendimiento: al final vale lo invertido, 1000 + 12 aportes de 100.
+        let rend = vec![0.0; 10 * 2];
+        let mut e = entrada(&rend, 2, &[3.0, 1.0], Modelo::Historico);
+        e.aporte_mensual = 100.0;
+        let r = simular(&e).unwrap();
+        assert_eq!(r.invertido, 2200.0);
+        for p in r.finales.percentiles {
+            assert!(cerca(p, 2200.0, 1e-12), "{p}");
+        }
+        // Un punto por mes: el aporte de cada mes ya está incluido.
+        assert!(cerca(r.bandas[1][2], 1100.0, 1e-12));
+        assert_eq!(r.finales.prob_perdida, 0.0);
+        assert_eq!(r.finales.caida_max_p95, 0.0);
+
+        // +0.1 % diario: cada aporte crece desde el día en que entra.
+        let rend = vec![0.001; 10];
+        let mut e = entrada(&rend, 1, &[1.0], Modelo::Historico);
+        e.aporte_mensual = 100.0;
+        let esperado = 1000.0 * 1.001f64.powi(252)
+            + (1..=12)
+                .map(|k| 100.0 * 1.001f64.powi(252 - 21 * k))
+                .sum::<f64>();
+        let r = simular(&e).unwrap();
+        assert!(cerca(r.finales.media, esperado, 1e-12));
+
+        // Los aportes van en partes iguales: con un activo que sube y otro que baja, el
+        // resultado no depende de los pesos iniciales cuando el valor inicial es casi cero.
+        let rend = [0.001, -0.001, 0.001, -0.001];
+        let mut e = entrada(&rend, 2, &[9.0, 1.0], Modelo::Historico);
+        e.valor_inicial = 1e-9;
+        e.aporte_mensual = 100.0;
+        let a = simular(&e).unwrap().finales.media;
+        e.pesos = &[1.0, 9.0];
+        let b = simular(&e).unwrap().finales.media;
+        assert!(cerca(a, b, 1e-9), "{a} vs {b}");
+
+        // La caída máxima no cambia por aportar: se mide por unidad.
+        let rend = [0.02, -0.01, -0.015, 0.012, 0.005, 0.0, -0.03, 0.025];
+        let mut e = entrada(&rend, 2, &[1.0, 1.0], Modelo::Historico);
+        let sin = simular(&e).unwrap();
+        e.aporte_mensual = 500.0;
+        let con = simular(&e).unwrap();
+        assert!(con.finales.caida_max_mediana > 0.0);
+        assert!((con.finales.caida_max_mediana - sin.finales.caida_max_mediana).abs() < 3.0);
+        assert!(
+            simular(&{
+                let mut x = entrada(&rend, 2, &[1.0, 1.0], Modelo::Historico);
+                x.aporte_mensual = -1.0;
+                x
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
     fn cholesky_conocido() {
         let a = [4.0, 2.0, 2.0, 3.0];
         let l = cholesky(&a, 2).unwrap();
@@ -694,6 +785,7 @@ mod pruebas {
                 2,
                 pesos.as_ptr(),
                 500.0,
+                0.0,
                 42,
                 21,
                 100,
@@ -703,8 +795,8 @@ mod pruebas {
             assert!(!p.is_null());
             let n = *p as usize;
             let datos = std::slice::from_raw_parts(p, n);
-            // [longitud, n_puntos=3, …]; 1 + 1 + 3·6 + 11 + 3 + 40 = 74
-            assert_eq!(n, 74);
+            // [longitud, n_puntos=3, …]; 1 + 1 + 3·6 + 12 + 3 + 40 = 75
+            assert_eq!(n, 75);
             assert_eq!(datos[1], 3.0);
             liberar(p, n);
             let nulo = simular_portafolio(
@@ -713,6 +805,7 @@ mod pruebas {
                 2,
                 pesos.as_ptr(),
                 -1.0,
+                0.0,
                 42,
                 21,
                 100,

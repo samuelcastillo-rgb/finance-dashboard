@@ -2,7 +2,7 @@
 //
 // El cálculo está en Rust (../rust/src/lib.rs), compilado a WebAssembly e incrustado en
 // este bundle. Python solo manda los rendimientos diarios históricos y los pesos; los
-// controles (horizonte, escenarios, modelo) recalculan aquí mismo, en el navegador, sin
+// controles (horizonte, aporte mensual, escenarios, modelo) recalculan aquí mismo, en el navegador, sin
 // volver a Streamlit. Las gráficas se dibujan en SVG sin librerías externas.
 //
 // Compilar:  npm install && npm run build   ->  dist/montecarlo.js
@@ -32,6 +32,8 @@ type Modelo = "historico" | "normal";
 
 interface Config {
   anios: number;
+  /** USD que se agregan cada mes, en partes iguales entre los tickers (0 = sin aportes). */
+  aporte: number;
   escenarios: number;
   modelo: Modelo;
   semilla: number;
@@ -43,7 +45,7 @@ interface Motor {
   liberar(ptr: number, n: number): void;
   simular_portafolio(
     rendimientos: number, nDias: number, nActivos: number, pesos: number, valorInicial: number,
-    dias: number, cada: number, nSims: number, modelo: number, semilla: number,
+    aporteMensual: number, dias: number, cada: number, nSims: number, modelo: number, semilla: number,
   ): number;
 }
 
@@ -57,6 +59,7 @@ interface Resultado {
   cvar95: number;
   caidaMediana: number;
   caidaP95: number;
+  invertido: number;
   histDesde: number;
   histHasta: number;
   conteos: number[];
@@ -64,7 +67,7 @@ interface Resultado {
 }
 
 const DIAS_ANIO = 252;
-const CADA = 21; // un punto por mes
+const CADA = 21; // un punto por mes (y un aporte por mes: DIAS_MES en lib.rs)
 
 // El módulo se carga una vez por sesión del navegador: el WebAssembly se compila una
 // sola vez y la configuración y el último resultado sobreviven a los reruns de Streamlit.
@@ -88,7 +91,7 @@ function simular(m: Motor, d: Datos, cfg: Config): Resultado | null {
   new Float64Array(m.memory.buffer, pR, nR).set(d.rendimientos);
   const pP = m.reservar(nA);
   new Float64Array(m.memory.buffer, pP, nA).set(d.pesos);
-  const pS = m.simular_portafolio(pR, d.n_dias, nA, pP, d.valor_inicial, cfg.anios * DIAS_ANIO, CADA,
+  const pS = m.simular_portafolio(pR, d.n_dias, nA, pP, d.valor_inicial, cfg.aporte, cfg.anios * DIAS_ANIO, CADA,
     cfg.escenarios, cfg.modelo === "normal" ? 1 : 0, cfg.semilla);
   let plano: Float64Array | null = null;
   if (pS) {
@@ -101,7 +104,7 @@ function simular(m: Motor, d: Datos, cfg: Config): Resultado | null {
   if (!plano) return null;
 
   // [longitud, n_puntos, (día, p5..p95) × n, media, p5..p95, prob, var, cvar, caída_med,
-  //  caída_p95, n_bins, desde, hasta, conteos…]  (ver Resultado::aplanar en lib.rs)
+  //  caída_p95, invertido, n_bins, desde, hasta, conteos…]  (ver Resultado::aplanar en lib.rs)
   let i = 1;
   const nPuntos = plano[i++];
   const dias: number[] = [];
@@ -116,12 +119,13 @@ function simular(m: Motor, d: Datos, cfg: Config): Resultado | null {
   i += 5;
   const [probPerdida, var95, cvar95, caidaMediana, caidaP95] = plano.subarray(i, i + 5);
   i += 5;
+  const invertido = plano[i++];
   const nBins = plano[i++];
   const histDesde = plano[i++];
   const histHasta = plano[i++];
   const conteos = Array.from(plano.subarray(i, i + nBins));
   return {
-    dias, bandas, media, finales, probPerdida, var95, cvar95, caidaMediana, caidaP95,
+    dias, bandas, media, finales, probPerdida, var95, cvar95, caidaMediana, caidaP95, invertido,
     histDesde, histHasta, conteos, ms: performance.now() - inicio,
   };
 }
@@ -218,16 +222,39 @@ function selector(
   sel.addEventListener("change", () => alCambiar(sel.value));
 }
 
+function campoNumero(
+  padre: Element, etiqueta: string, valor: number, ayuda: string, alCambiar: (v: number) => void,
+): void {
+  const caja = html("label", "campo", "", padre);
+  html("span", "campo-titulo", etiqueta, caja);
+  const entrada = html("input", "", "", caja);
+  entrada.type = "number";
+  entrada.min = "0";
+  entrada.step = "50";
+  entrada.inputMode = "decimal";
+  entrada.value = String(valor);
+  entrada.title = ayuda;
+  // Se recalcula al salir del campo o con Enter, no con cada tecla.
+  entrada.addEventListener("change", () => {
+    const v = Number(entrada.value);
+    alCambiar(Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0);
+  });
+}
+
 // ----------------------------------------------------------------------------
 // Componente
 // ----------------------------------------------------------------------------
 export default function montecarlo(componente: Componente): () => void {
   const { data, key, parentElement } = componente;
-  const cfg: Config = { anios: 1, escenarios: 5000, modelo: "historico", semilla: 1, ...memoria.get(key) };
+  const cfg: Config = { anios: 1, aporte: 0, escenarios: 5000, modelo: "historico", semilla: 1, ...memoria.get(key) };
   // Firma de los datos: si cambian las compras, el resultado guardado ya no sirve.
   const firma = [data.n_dias, data.valor_inicial, data.pesos.join(","), data.rendimientos.length,
     data.rendimientos[0], data.rendimientos[data.rendimientos.length - 1]].join("|");
-  const claveResultado = () => `${key}|${firma}|${cfg.anios}|${cfg.escenarios}|${cfg.modelo}|${cfg.semilla}`;
+  const claveResultado = (aporte = cfg.aporte) =>
+    `${key}|${firma}|${cfg.anios}|${aporte}|${cfg.escenarios}|${cfg.modelo}|${cfg.semilla}`;
+  // Lo invertido hasta el día `d`: el valor de hoy más un aporte por mes ya cumplido.
+  const invertidoAl = (d: number) => data.valor_inicial + cfg.aporte * Math.floor(d / CADA);
+  const nTickers = data.tickers.length;
 
   const raiz = html("div", "montecarlo");
   parentElement.appendChild(raiz);
@@ -244,6 +271,8 @@ export default function montecarlo(componente: Componente): () => void {
   let ancho = 0;
   let oscuro = esOscuro(raiz);
   let res: Resultado | null = resultados.get(claveResultado()) ?? null;
+  // Mismo cálculo sin aportes, para comparar (solo cuando hay aporte).
+  let base: Resultado | null = cfg.aporte > 0 ? resultados.get(claveResultado(0)) ?? null : null;
   let vivo = true;
   let pendiente = 0;
 
@@ -274,6 +303,9 @@ export default function montecarlo(componente: Componente): () => void {
     const cambiar = (k: "anios" | "escenarios") => (v: string) => { cfg[k] = Number(v); recalcular(); };
     selector(controles, "Horizonte", [1, 2, 3, 5, 10].map((a) => [String(a), a === 1 ? "1 año" : `${a} años`]),
       String(cfg.anios), cambiar("anios"));
+    campoNumero(controles, "Aporte mensual (USD)", cfg.aporte,
+      `Dinero que agregas cada mes, repartido en partes iguales entre tus ${nTickers} tickers`,
+      (v) => { cfg.aporte = v; recalcular(); });
     selector(controles, "Escenarios", [1000, 5000, 10000].map((n) => [String(n), n.toLocaleString("es-MX")]),
       String(cfg.escenarios), cambiar("escenarios"));
     selector(controles, "Modelo", [["historico", "Días históricos (bootstrap)"], ["normal", "Normal multivariada"]],
@@ -295,16 +327,26 @@ export default function montecarlo(componente: Componente): () => void {
   const pintarKpis = (r: Resultado) => {
     kpis.replaceChildren();
     const v0 = data.valor_inicial;
+    const inv = r.invertido;
     const [p5, , p50, , p95] = r.finales;
-    const cambio = (p50 / v0 - 1) * 100;
-    const anual = ((p50 / v0) ** (1 / cfg.anios) - 1) * 100;
-    tarjeta(`Valor mediano en ${plazo(cfg.anios * DIAS_ANIO).toLowerCase()}`, usd(p50),
-      cfg.anios === 1 ? `${pct(cambio, true)} vs hoy` : `${pct(cambio, true)} · ${pct(anual, true)} anual`,
-      cambio >= 0 ? "sube" : "baja");
+    const cambio = (p50 / inv - 1) * 100;
+    const titulo = `Valor mediano en ${plazo(cfg.anios * DIAS_ANIO).toLowerCase()}`;
+    if (cfg.aporte > 0) {
+      const sinAportes = base ? ` · sin aportes: ${usd(base.finales[2])}` : "";
+      tarjeta(titulo, usd(p50), `${pct(cambio, true)} vs lo aportado${sinAportes}`, cambio >= 0 ? "sube" : "baja");
+      const meses = Math.round((cfg.anios * DIAS_ANIO) / CADA);
+      tarjeta("Total aportado", usd(inv), `${usd(v0)} de hoy + ${meses} × ${usd(cfg.aporte)}`);
+    } else {
+      const anual = ((p50 / v0) ** (1 / cfg.anios) - 1) * 100;
+      tarjeta(titulo, usd(p50),
+        cfg.anios === 1 ? `${pct(cambio, true)} vs hoy` : `${pct(cambio, true)} · ${pct(anual, true)} anual`,
+        cambio >= 0 ? "sube" : "baja");
+    }
     tarjeta("Rango probable (90 %)", `${usdCorto(p5)} – ${usdCorto(p95)}`,
       "9 de cada 10 escenarios terminan aquí");
     tarjeta("Probabilidad de perder", pct(r.probPerdida * 100),
-      `de terminar abajo de ${usd(v0)}`, r.probPerdida >= 0.5 ? "baja" : "");
+      cfg.aporte > 0 ? `de terminar abajo de lo aportado (${usdCorto(inv)})` : `de terminar abajo de ${usd(v0)}`,
+      r.probPerdida >= 0.5 ? "baja" : "");
     tarjeta("Peor 5 % (VaR 95 %)", r.var95 > 0 ? `-${usd(r.var95)}` : "Sin pérdida",
       r.cvar95 > 0 ? `pérdida promedio en ese 5 %: -${usd(r.cvar95)}` : "aun el peor 5 % gana", r.var95 > 0 ? "baja" : "");
     tarjeta("Caída máxima típica", `-${pct(r.caidaMediana)}`,
@@ -319,7 +361,7 @@ export default function montecarlo(componente: Componente): () => void {
     const m = { izq: 68, der: 16, arr: 14, aba: 34 };
     const v0 = data.valor_inicial;
     const lo = Math.min(v0, ...r.bandas.map((b) => b[0]));
-    const hi = Math.max(v0, ...r.bandas.map((b) => b[4]));
+    const hi = Math.max(r.invertido, ...r.bandas.map((b) => b[4]));
     const ticksY = marcas(lo, hi, 5);
     const dy: [number, number] = [Math.min(lo, ticksY[0]), Math.max(hi, ticksY[ticksY.length - 1])];
     const diasMax = r.dias[r.dias.length - 1];
@@ -350,9 +392,17 @@ export default function montecarlo(componente: Componente): () => void {
     const area = (a: number, b: number) => `M${camino(b).join("L")}L${camino(a).reverse().join("L")}Z`;
     svg("path", { d: area(0, 4), fill: c.banda, "fill-opacity": oscuro ? 0.2 : 0.16 }, g);
     svg("path", { d: area(1, 3), fill: c.banda, "fill-opacity": oscuro ? 0.38 : 0.32 }, g);
-    svg("line", { x1: m.izq, x2: ancho - m.der, y1: y(v0), y2: y(v0), class: "referencia" }, g);
-    svg("text", { x: ancho - m.der - 4, y: y(v0) - 6, class: "valor", "text-anchor": "end" }, g)
-      .textContent = `Hoy: ${usd(v0)}`;
+    if (cfg.aporte > 0) {
+      // Lo aportado sube un escalón cada mes: lo que está arriba de esta línea es ganancia.
+      const pasos = r.dias.map((d) => `${x(d).toFixed(1)},${y(invertidoAl(d)).toFixed(1)}`);
+      svg("path", { d: `M${pasos.join("L")}`, fill: "none", class: "referencia" }, g);
+      svg("text", { x: ancho - m.der - 4, y: y(r.invertido) + 16, class: "valor", "text-anchor": "end" }, g)
+        .textContent = `Aportado: ${usd(r.invertido)}`;
+    } else {
+      svg("line", { x1: m.izq, x2: ancho - m.der, y1: y(v0), y2: y(v0), class: "referencia" }, g);
+      svg("text", { x: ancho - m.der - 4, y: y(v0) - 6, class: "valor", "text-anchor": "end" }, g)
+        .textContent = `Hoy: ${usd(v0)}`;
+    }
     svg("path", { d: `M${camino(2).join("L")}`, fill: "none", stroke: c.mediana, "stroke-width": 2.5,
       "stroke-linejoin": "round" }, g);
 
@@ -380,6 +430,7 @@ export default function montecarlo(componente: Componente): () => void {
         ["Mediana (p50)", usd(b[2])],
         ["Desfavorable (p25)", usd(b[1])],
         ["Pesimista (p5)", usd(b[0])],
+        ...(cfg.aporte > 0 ? [["Aportado", usd(invertidoAl(r.dias[i]))] as [string, string]] : []),
       ]);
     });
     zona.addEventListener("mouseleave", () => {
@@ -405,6 +456,7 @@ export default function montecarlo(componente: Componente): () => void {
     b90.style.background = c.banda;
     b90.style.opacity = oscuro ? "0.28" : "0.22";
     item(b90, "90 % de los escenarios (p5–p95)");
+    if (cfg.aporte > 0) item(html("span", "muestra-referencia"), "Lo aportado (hoy + aportes)");
   };
 
   // --- Histograma del valor final -----------------------------------------
@@ -413,7 +465,8 @@ export default function montecarlo(componente: Componente): () => void {
     const c = colores(oscuro);
     const alto = 230;
     const m = { izq: 68, der: 16, arr: 22, aba: 34 };
-    const v0 = data.valor_inicial;
+    const v0 = r.invertido;
+    const etiqueta = cfg.aporte > 0 ? "Aportado" : "Hoy";
     const total = r.conteos.reduce((a, b) => a + b, 0);
     const paso = (r.histHasta - r.histDesde) / r.conteos.length;
     const dx: [number, number] = [Math.min(r.histDesde, v0), Math.max(r.histHasta, v0)];
@@ -451,7 +504,7 @@ export default function montecarlo(componente: Componente): () => void {
         barra.classList.add("activa");
         mostrarTooltip(ev, `${usd(desde)} a ${usd(hasta)}${extremo}`, [
           ["Escenarios", `${n.toLocaleString("es-MX")} (${pct(p)})`],
-          ["Cambio vs hoy", `${pct(((desde + hasta) / 2 / v0 - 1) * 100, true)}`],
+          [cfg.aporte > 0 ? "Cambio vs lo aportado" : "Cambio vs hoy", `${pct(((desde + hasta) / 2 / v0 - 1) * 100, true)}`],
         ]);
       });
       zona.addEventListener("mouseleave", () => { barra.classList.remove("activa"); ocultarTooltip(); });
@@ -459,7 +512,7 @@ export default function montecarlo(componente: Componente): () => void {
     svg("line", { x1: x(v0), x2: x(v0), y1: m.arr - 6, y2: alto - m.aba, class: "referencia-v" }, g);
     const derecha = x(v0) > ancho * 0.7;
     svg("text", { x: x(v0) + (derecha ? -6 : 6), y: m.arr - 8, class: "valor",
-      "text-anchor": derecha ? "end" : "start" }, g).textContent = `Hoy: ${usd(v0)}`;
+      "text-anchor": derecha ? "end" : "start" }, g).textContent = `${etiqueta}: ${usd(v0)}`;
   };
 
   // --- Render y cálculo ----------------------------------------------------
@@ -474,7 +527,10 @@ export default function montecarlo(componente: Componente): () => void {
       dibujarHistograma(res);
     }
     const modelo = cfg.modelo === "normal" ? "normal multivariada" : "días históricos remuestreados";
-    pie.textContent = `${cfg.escenarios.toLocaleString("es-MX")} escenarios · modelo: ${modelo} · `
+    const aporte = cfg.aporte > 0
+      ? `aporte de ${usd(cfg.aporte, 2)} al mes (${usd(cfg.aporte / nTickers, 2)} en cada uno de tus ${nTickers} tickers) · `
+      : "";
+    pie.textContent = `${cfg.escenarios.toLocaleString("es-MX")} escenarios · ${aporte}modelo: ${modelo} · `
       + `${data.n_dias.toLocaleString("es-MX")} días de historia (${data.desde} a ${data.hasta}) · `
       + `calculado en Rust/WebAssembly en ${Math.max(1, Math.round(res.ms)).toLocaleString("es-MX")} ms`;
   };
@@ -490,13 +546,26 @@ export default function montecarlo(componente: Componente): () => void {
     html("div", "vacio", texto, lienzoAbanico);
   };
 
+  // El mismo escenario sin aportes (misma semilla), para comparar.
+  function obtenerBase(m: Motor): Resultado | null {
+    const clave = claveResultado(0);
+    let b = resultados.get(clave) ?? null;
+    if (!b) {
+      b = simular(m, data, { ...cfg, aporte: 0 });
+      if (b) resultados.set(clave, b);
+    }
+    return b;
+  }
+
   function recalcular() {
     memoria.set(key, { ...cfg });
     pintarControles();
     const clave = claveResultado();
     const guardado = resultados.get(clave);
-    if (guardado) {
+    const baseGuardada = cfg.aporte > 0 ? resultados.get(claveResultado(0)) : null;
+    if (guardado && (cfg.aporte === 0 || baseGuardada)) {
       res = guardado;
+      base = baseGuardada ?? null;
       pintarResultado();
       return;
     }
@@ -513,6 +582,7 @@ export default function montecarlo(componente: Componente): () => void {
         if (!r) { error("No se pudo simular con estos datos."); return; }
         resultados.set(clave, r);
         res = r;
+        base = cfg.aporte > 0 ? obtenerBase(m) : null;
         pintarResultado();
       })
       .catch((e) => {
@@ -532,7 +602,7 @@ export default function montecarlo(componente: Componente): () => void {
     if (o !== oscuro) { oscuro = o; pintarResultado(); }
   }, 1000);
 
-  if (res) { pintarControles(); pintarResultado(); } else recalcular();
+  if (res && (cfg.aporte === 0 || base)) { pintarControles(); pintarResultado(); } else recalcular();
 
   return () => {
     vivo = false;
