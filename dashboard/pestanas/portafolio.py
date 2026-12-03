@@ -289,8 +289,9 @@ def mostrar_montecarlo(resumen):
     with st.container(border=True):
         titulo_seccion("Simulación Monte Carlo",
                        "Miles de escenarios posibles para el valor de tu cartera, a partir de cómo se "
-                       "movieron sus tickers en los últimos 5 años. No es una predicción: supone que el "
-                       "futuro se parece al pasado y que no compras ni vendes.")
+                       "movieron sus tickers en los últimos 5 años. Con «Aporte mensual» ves cómo cambiaría "
+                       "si agregas dinero cada mes, repartido en partes iguales entre tus tickers. No es "
+                       "una predicción: supone que el futuro se parece al pasado.")
         valores = dict(zip(resumen['Ticker'], resumen['Valor_USD'], strict=True))
         precios = descargar_precios_cierre(tuple(valores))
         entrada = preparar_entrada(precios, valores)

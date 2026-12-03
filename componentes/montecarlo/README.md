@@ -12,7 +12,7 @@ en la pestaña **Mi portafolio**.
 
 Python manda los rendimientos diarios históricos y los pesos de cada ticker. El navegador
 ejecuta el motor de Rust, así que cambiar el horizonte, el número de escenarios o el modelo
-recalcula al instante sin volver al servidor.
+recalcula al instante sin volver al servidor (igual que el aporte mensual).
 
 ## Modelos
 
@@ -22,7 +22,10 @@ recalcula al instante sin volver al servidor.
 - **Normal multivariada:** rendimientos logarítmicos normales con la media y la covarianza
   históricas (Cholesky). Más suave en las colas.
 
-Ambos suponen compra y mantén (sin rebalanceo, aportes ni retiros). Los precios son
+Ambos suponen compra y mantén (sin rebalanceo ni retiros). Opcionalmente se agrega un
+**aporte mensual** (cada 21 días hábiles) repartido en partes iguales entre los tickers; con
+aportes, la probabilidad de perder y el VaR se miden contra lo aportado (valor de hoy + aportes)
+y la caída máxima sobre el valor por unidad, para que los depósitos no la escondan. Los precios son
 ajustados, así que incluyen dividendos reinvertidos. No es una predicción: supone que el
 futuro se parece al pasado.
 
