@@ -111,3 +111,30 @@ def test_ventas_a_mano_y_totales():
     assert t['ganancia'] == pytest.approx(500 - 120)
     assert (t['ganadoras'], t['perdedoras'], t['n_ventas']) == (1, 1, 2)
     assert pf.totales_ventas(pf.ventas_vacias())['ganancia'] == 0
+
+
+def test_exposicion_de_un_fondo():
+    # 90 % acciones (2/3 tecnología, 1/3 salud) y 10 % bonos
+    r = pf.exposicion_fondo({'technology': 0.5, 'healthcare': 0.25, 'energy': 0.0},
+                            {'stockPosition': 0.9, 'bondPosition': 0.1, 'cashPosition': -0.02})
+    assert r == pytest.approx({'Tecnología': 0.6, 'Salud': 0.3, 'Bonos': 0.1})
+    # Sin reparto de clases: todo lo que publica por sector, normalizado
+    assert pf.exposicion_fondo({'financial_services': 2, 'real_estate': 2}) == \
+        pytest.approx({'Financiero': 0.5, 'Bienes raíces': 0.5})
+    assert pf.exposicion_fondo({}, {'bondPosition': 0.98, 'cashPosition': 0.02}) == \
+        pytest.approx({'Bonos': 0.98, 'Efectivo': 0.02})
+    assert pf.exposicion_fondo(None, None) == {}
+    assert pf.nombre_sector('Financial Services') == pf.nombre_sector('financial_services') == 'Financiero'
+    assert pf.nombre_sector('N/A') == pf.SIN_SECTOR and pf.nombre_sector('Cripto') == 'Cripto'
+
+
+def test_pesos_por_sector():
+    resumen = pd.DataFrame({'Ticker': ['VOO', 'MSFT', 'XYZ', 'ZZZ'],
+                            'Valor_USD': [1000.0, 500.0, 500.0, float('nan')]})
+    exposiciones = {'VOO': {'Tecnología': 0.3, 'Financiero': 0.7}, 'MSFT': {'Tecnología': 1.0}}
+    r = pf.pesos_por_sector(resumen, exposiciones).set_index('Sector')
+    assert r['Valor_USD'].to_dict() == pytest.approx({'Tecnología': 800, 'Financiero': 700, 'Sin dato': 500})
+    assert r['Peso_%'].sum() == pytest.approx(100)
+    assert r.loc['Tecnología', 'Tickers'] == 'MSFT, VOO'      # el que más aporta primero
+    assert r.index[0] == 'Tecnología'
+    assert pf.pesos_por_sector(resumen.iloc[3:], {}).empty

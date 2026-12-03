@@ -1,7 +1,9 @@
 # finanzas/portafolio.py
 # Cálculos del portafolio personal: valoración de las compras (lotes), resumen por
-# ticker con su peso en la cartera y simulador de compra. No depende de Streamlit:
+# ticker con su peso en la cartera, peso por sector y simulador de compra. No depende de Streamlit:
 # dashboard/pestanas/portafolio.py se encarga de la presentación y almacenamiento.py de guardar las posiciones.
+
+import re
 
 import numpy as np
 import pandas as pd
@@ -70,6 +72,81 @@ def resumir_por_ticker(lotes):
     res = res.sort_values('Valor_USD', ascending=False, na_position='last').reset_index(drop=True)
     return res[['Ticker', 'Cantidad', 'Precio_Promedio', 'Precio_Actual', 'Costo_USD',
                 'Valor_USD', 'Ganancia_USD', 'Ganancia_%', 'Peso_%']]
+
+
+# --- Peso por sector ---
+# Nombres en español de los sectores de Yahoo. Las acciones traen "Financial Services" y los
+# ETFs "financial_services": se comparan sin espacios, guiones ni mayúsculas.
+SECTORES = {
+    'technology': 'Tecnología', 'financialservices': 'Financiero', 'healthcare': 'Salud',
+    'consumercyclical': 'Consumo discrecional', 'consumerdefensive': 'Consumo básico',
+    'industrials': 'Industrial', 'energy': 'Energía', 'utilities': 'Servicios públicos',
+    'realestate': 'Bienes raíces', 'basicmaterials': 'Materiales',
+    'communicationservices': 'Comunicaciones',
+}
+SIN_SECTOR = 'Sin dato'
+
+
+def nombre_sector(texto):
+    """Nombre en español de un sector de Yahoo; si no es uno conocido, el texto tal cual."""
+    if texto is None or str(texto).strip() in ('', 'N/A', 'General', 'Sin Sector'):
+        return SIN_SECTOR
+    clave = re.sub(r'[\s_\-]', '', str(texto)).lower()
+    return SECTORES.get(clave, str(texto).strip())
+
+
+def exposicion_fondo(sectores, clases=None):
+    """Reparto de un ETF por sector ({sector: fracción}, suma 1) a partir de lo que publica Yahoo:
+    `sectores` = pesos de su parte en acciones por sector y `clases` = peso en acciones, bonos,
+    efectivo y otros. Lo que no es acciones queda como "Bonos", "Efectivo" u "Otros".
+    Devuelve {} si no hay datos."""
+    clases = {k: float(v) for k, v in (clases or {}).items() if v is not None and pd.notna(v)}
+    sectores = {k: float(v) for k, v in (sectores or {}).items() if v is not None and pd.notna(v) and v > 0}
+    fuera = {
+        'Bonos': clases.get('bondPosition', 0.0),
+        'Efectivo': clases.get('cashPosition', 0.0),
+        'Otros': sum(clases.get(k, 0.0) for k in ('preferredPosition', 'convertiblePosition', 'otherPosition')),
+    }
+    fuera = {k: v for k, v in fuera.items() if v > 0}   # efectivo negativo (apalancados): se ignora
+    suma = sum(sectores.values())
+    acciones = clases.get('stockPosition')
+    if acciones is None:
+        acciones = max(1.0 - sum(fuera.values()), 0.0) if suma > 0 else 0.0
+    reparto = dict(fuera)
+    if suma > 0 and acciones > 0:
+        for clave, peso in sectores.items():
+            nombre = nombre_sector(clave)
+            reparto[nombre] = reparto.get(nombre, 0.0) + acciones * peso / suma
+    elif acciones > 0:
+        reparto['Otros'] = reparto.get('Otros', 0.0) + acciones
+    total = sum(reparto.values())
+    return {k: v / total for k, v in reparto.items()} if total > 0 else {}
+
+
+def pesos_por_sector(resumen, exposiciones):
+    """Valor y peso de la cartera por sector. `resumen` es resumir_por_ticker y `exposiciones`
+    es {ticker: {sector: fracción}} (una acción = {su sector: 1}; un ETF, su reparto).
+    Un ticker sin exposición cuenta como "Sin dato". Columnas: Sector, Valor_USD, Peso_%, Tickers."""
+    filas = []
+    for _, fila in resumen.iterrows():
+        valor = fila['Valor_USD']
+        if pd.isna(valor) or valor <= 0:
+            continue
+        reparto = exposiciones.get(fila['Ticker']) or {SIN_SECTOR: 1.0}
+        for sector, fraccion in reparto.items():
+            filas.append({'Sector': sector, 'Ticker': fila['Ticker'], 'Valor_USD': valor * fraccion})
+    if not filas:
+        return pd.DataFrame(columns=['Sector', 'Valor_USD', 'Peso_%', 'Tickers'])
+    datos = pd.DataFrame(filas)
+    datos = datos[datos['Valor_USD'] > 0]
+    # Tickers que aportan a cada sector, del que más aporta al que menos
+    tickers = (datos.sort_values('Valor_USD', ascending=False)
+               .groupby('Sector', sort=False)['Ticker'].agg(lambda t: ', '.join(dict.fromkeys(t))))
+    res = datos.groupby('Sector')['Valor_USD'].sum().to_frame()
+    res['Tickers'] = tickers
+    res['Peso_%'] = res['Valor_USD'] / res['Valor_USD'].sum() * 100
+    return (res.sort_values('Valor_USD', ascending=False).reset_index()
+            [['Sector', 'Valor_USD', 'Peso_%', 'Tickers']])
 
 
 def totales(lotes):

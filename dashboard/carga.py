@@ -167,6 +167,15 @@ def cargar_datos_acciones(universo_tuple, precios):
     return puntuar_acciones(df)
 
 
+@st.cache_data(ttl=6 * 3600, show_spinner="Consultando los sectores de tus tickers…")
+def exposiciones_sectoriales(tickers_tuple):
+    """{ticker: {sector: fracción}} de cada ticker (los ETFs, repartidos según lo que tienen dentro)."""
+    respaldo = metadatos()
+    with ThreadPoolExecutor(max_workers=MAX_HILOS_YAHOO) as pool:
+        repartos = pool.map(lambda t: dm.obtener_exposicion_sectorial(t, respaldo), tickers_tuple)
+        return dict(zip(tickers_tuple, repartos, strict=True))
+
+
 @st.cache_data(ttl=900, show_spinner="Consultando precios actuales…")
 def precios_recientes(tickers_tuple):
     """Último precio disponible de cada ticker a la fecha de consulta (el del día en curso si el

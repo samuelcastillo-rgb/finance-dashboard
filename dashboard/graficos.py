@@ -166,6 +166,21 @@ def grafico_pesos(resumen):
     return aplicar_estilo_grafico(fig, altura=340)
 
 
+def grafico_pesos_sector(sectores):
+    """Barras horizontales con el peso de la cartera por sector (finanzas.portafolio.pesos_por_sector),
+    de mayor a menor. Al pasar el mouse se ven el valor y los tickers que aportan a cada sector."""
+    datos = sectores.iloc[::-1]
+    fig = go.Figure(go.Bar(
+        x=datos['Peso_%'], y=datos['Sector'], orientation='h',
+        marker_color=[PALETA['suave'] if s == 'Sin dato' else PALETA['primario'] for s in datos['Sector']],
+        text=[f'{p:.1f}%' for p in datos['Peso_%']], textposition='outside', cliponaxis=False,
+        customdata=datos[['Valor_USD', 'Tickers']],
+        hovertemplate='<b>%{y}</b><br>%{x:.1f}% · $%{customdata[0]:,.2f}<br>%{customdata[1]}<extra></extra>'))
+    fig.update_layout(xaxis_title='Peso (%)', yaxis_title=None, showlegend=False)
+    fig.update_xaxes(range=[0, max(datos['Peso_%'].max() * 1.18, 5)] if not datos.empty else None)
+    return aplicar_estilo_grafico(fig, altura=max(300, 30 * len(datos) + 90))
+
+
 def grafico_ganancia_por_ticker(resumen):
     datos = resumen.dropna(subset=['Ganancia_USD']).sort_values('Ganancia_USD')
     colores = [PALETA['primario'] if v >= 0 else PALETA['riesgo'] for v in datos['Ganancia_USD']]
