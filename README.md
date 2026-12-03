@@ -15,7 +15,7 @@ App publicada: https://finance-dashboard-sam.streamlit.app
 │   ├── stock_ratios.py       Métricas fundamentales de acciones
 │   ├── datos_mercado.py      Consultas a Yahoo Finance (app y scripts)
 │   ├── almacenamiento.py     Postgres (Neon) o respaldo en datos/*.json
-│   ├── portafolio.py         Cálculos del portafolio personal (compras, ventas y ganancia realizada)
+│   ├── portafolio.py         Cálculos del portafolio personal (compras, ventas, ganancia realizada y peso por sector)
 │   ├── montecarlo.py         Datos de entrada de la simulación Monte Carlo
 │   ├── frontera.py           Datos de entrada y ejecución del optimizador (Rust) y comparación de tu portafolio con el óptimo
 │   └── comparar.py           Rendimiento, beta y correlación de 1 año (pestaña Comparar)

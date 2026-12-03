@@ -9,9 +9,9 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from dashboard.carga import descargar_precios_cierre, precios_recientes
+from dashboard.carga import descargar_precios_cierre, exposiciones_sectoriales, precios_recientes
 from dashboard.formato import _color_variacion, _mapear, _pct, _usd
-from dashboard.graficos import grafico_ganancia_por_ticker, grafico_pesos
+from dashboard.graficos import grafico_ganancia_por_ticker, grafico_pesos, grafico_pesos_sector
 from dashboard.montecarlo import simulacion_montecarlo
 from dashboard.tarjetas import mostrar_kpis, titulo_seccion
 from finanzas import almacenamiento
@@ -260,6 +260,30 @@ def seccion_ventas():
                 st.success(st.session_state.pop('aviso_ventas'))
 
 
+def mostrar_distribucion(resumen):
+    """Dona con el peso de la cartera por ticker o, con el botón "Por sector", por sector.
+    Los ETFs se reparten entre los sectores que tienen dentro."""
+    # El subtítulo depende del botón, que se dibuja debajo: se lee su valor de la sesión
+    por_sector = st.session_state.get('distribucion_vista') == "Por sector"
+    titulo_seccion("Distribución de la cartera",
+                   "Peso de cada sector sobre el valor actual · los ETFs se reparten entre los sectores "
+                   "que tienen dentro" if por_sector else "Peso de cada ticker sobre el valor actual")
+    vista = st.segmented_control("Ver distribución", ["Por ticker", "Por sector"], default="Por ticker",
+                                 key='distribucion_vista', label_visibility='collapsed') or "Por ticker"
+    if not resumen['Valor_USD'].fillna(0).gt(0).any():
+        st.info("Sin precios para calcular la distribución.")
+        return
+    if vista == "Por ticker":
+        st.plotly_chart(grafico_pesos(resumen), width='stretch', key='pie_portafolio')
+        return
+    con_valor = resumen[resumen['Valor_USD'].fillna(0) > 0]
+    sectores = pf.pesos_por_sector(con_valor, exposiciones_sectoriales(tuple(sorted(con_valor['Ticker']))))
+    st.plotly_chart(grafico_pesos_sector(sectores), width='stretch', key='pie_sectores')
+    sin_dato = sectores.loc[sectores['Sector'] == pf.SIN_SECTOR, 'Tickers']
+    if not sin_dato.empty:
+        st.caption(f"Sin sector en Yahoo: {sin_dato.iloc[0]}.")
+
+
 def mostrar_montecarlo(resumen):
     """Simulación Monte Carlo del valor futuro de la cartera (motor en Rust + WebAssembly)."""
     with st.container(border=True):
@@ -331,11 +355,7 @@ def mostrar_portafolio():
         izq, der = st.columns(2)
         with izq:
             with st.container(border=True):
-                titulo_seccion("Distribución de la cartera", "Peso de cada ticker sobre el valor actual")
-                if resumen['Valor_USD'].fillna(0).gt(0).any():
-                    st.plotly_chart(grafico_pesos(resumen), width='stretch', key='pie_portafolio')
-                else:
-                    st.info("Sin precios para calcular la distribución.")
+                mostrar_distribucion(resumen)
 
         with der:
             with st.container(border=True):

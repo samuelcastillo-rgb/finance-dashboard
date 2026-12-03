@@ -11,6 +11,7 @@ import yfinance as yf
 
 from finanzas import almacenamiento
 from finanzas import etf_ratios as er
+from finanzas import portafolio as pf
 from finanzas import stock_ratios as sr
 
 # --- CONEXIÓN CON YAHOO FINANCE DESDE LA NUBE ---
@@ -207,3 +208,37 @@ def obtener_metrica_accion(symbol, metadatos):
 def es_registro_de_emergencia(registro):
     """True si obtener_metrica_accion no pudo obtener nada (no conviene guardarlo en la base)."""
     return not registro or 'Score_Final' in registro
+
+
+# ------------------------------------------------------------------------------
+# SECTORES (para el peso de "Mi portafolio" por sector)
+# ------------------------------------------------------------------------------
+def obtener_exposicion_sectorial(symbol, metadatos):
+    """{sector: fracción} de un ticker: una acción va completa a su sector y un ETF se reparte
+    según lo que tiene dentro (pesos por sector y en bonos/efectivo que publica Yahoo).
+    Si Yahoo no responde, usa el sector o la categoría de `metadatos`. {} = sin dato."""
+    try:
+        ticker = yf.Ticker(symbol)
+        info = obtener_info(ticker)
+        tipo = str(info.get('quoteType') or '').upper()
+        if tipo == 'CRYPTOCURRENCY':
+            return {'Cripto': 1.0}
+        if tipo in ('ETF', 'MUTUALFUND'):
+            try:
+                fondo = ticker.funds_data
+                reparto = pf.exposicion_fondo(fondo.sector_weightings, fondo.asset_classes)
+            except Exception:
+                reparto = {}
+            if reparto:
+                return reparto
+            categoria = info.get('category')
+        else:
+            categoria = info.get('sector')
+        if categoria:
+            return {pf.nombre_sector(categoria): 1.0}
+    except Exception:
+        pass
+    respaldo = (metadatos.get('stock_list', {}).get(symbol)
+                or metadatos.get('etf_list', {}).get(symbol) or {})
+    sector = pf.nombre_sector(respaldo.get('Sector') or respaldo.get('Category') or respaldo.get('Categoria'))
+    return {} if sector == pf.SIN_SECTOR else {sector: 1.0}
