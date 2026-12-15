@@ -11,7 +11,12 @@ import streamlit as st
 
 from dashboard.carga import descargar_precios_cierre, exposiciones_sectoriales, precios_recientes
 from dashboard.formato import _color_variacion, _mapear, _pct, _usd
-from dashboard.graficos import grafico_ganancia_por_ticker, grafico_pesos, grafico_pesos_sector
+from dashboard.graficos import (
+    grafico_ganancia_por_sector,
+    grafico_ganancia_por_ticker,
+    grafico_pesos,
+    grafico_pesos_sector,
+)
 from dashboard.montecarlo import simulacion_montecarlo
 from dashboard.tarjetas import mostrar_kpis, titulo_seccion
 from finanzas import almacenamiento
@@ -284,6 +289,35 @@ def mostrar_distribucion(resumen):
         st.caption(f"Sin sector en Yahoo: {sin_dato.iloc[0]}.")
 
 
+def mostrar_ganancia(resumen):
+    """Barras de ganancia / pérdida por ticker o, con el botón "Por sector", aproximada por sector."""
+    por_sector = st.session_state.get('ganancia_vista') == "Por sector"
+    titulo_seccion("Ganancia / pérdida por sector" if por_sector else "Ganancia / pérdida por ticker",
+                   "Aproximada: cada ETF reparte su ganancia entre sus sectores según su composición de hoy"
+                   if por_sector else "En USD, sumando todas las compras de cada ticker")
+    vista = st.segmented_control("Ver ganancia", ["Por ticker", "Por sector"], default="Por ticker",
+                                 key='ganancia_vista', label_visibility='collapsed') or "Por ticker"
+    if not resumen['Ganancia_USD'].notna().any():
+        st.info("Sin precios para calcular la ganancia.")
+        return
+    if vista == "Por ticker":
+        st.plotly_chart(grafico_ganancia_por_ticker(resumen), width='stretch', key='gan_portafolio')
+        return
+    con_precio = resumen[resumen['Ganancia_USD'].notna()]
+    sectores = pf.ganancia_por_sector(con_precio, exposiciones_sectoriales(tuple(sorted(con_precio['Ticker']))))
+    st.plotly_chart(grafico_ganancia_por_sector(sectores), width='stretch', key='gan_sectores')
+    with st.expander("Cómo se calcula"):
+        st.markdown(
+            "- Una **acción** cuenta completa en su sector.\n"
+            "- Un **ETF** reparte lo invertido y su valor de hoy entre sus sectores con los pesos que "
+            "publica Yahoo; es decir, se supone que todas sus partes rindieron lo mismo que el ETF.\n"
+            "- **Ganancia %** = ganancia del sector ÷ lo invertido en ese sector.\n"
+            "- **Aporta (pts)** = ganancia del sector ÷ lo invertido en toda la cartera: la suma de "
+            "todos los sectores da la ganancia % total de tu cartera.\n\n"
+            "Es una aproximación: un ETF cambia su composición con el tiempo, y dentro de un ETF un "
+            "sector pudo subir más que otro.")
+
+
 def mostrar_montecarlo(resumen):
     """Simulación Monte Carlo del valor futuro de la cartera (motor en Rust + WebAssembly)."""
     with st.container(border=True):
@@ -360,11 +394,7 @@ def mostrar_portafolio():
 
         with der:
             with st.container(border=True):
-                titulo_seccion("Ganancia / pérdida por ticker", "En USD, sumando todas las compras de cada ticker")
-                if resumen['Ganancia_USD'].notna().any():
-                    st.plotly_chart(grafico_ganancia_por_ticker(resumen), width='stretch', key='gan_portafolio')
-                else:
-                    st.info("Sin precios para calcular la ganancia.")
+                mostrar_ganancia(resumen)
 
         with st.expander("Detalle por compra"):
             detalle = lotes[['Ticker', 'Fecha', 'Cantidad', 'Precio_Compra', 'Precio_Actual',
