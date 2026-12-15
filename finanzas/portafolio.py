@@ -149,6 +149,37 @@ def pesos_por_sector(resumen, exposiciones):
             [['Sector', 'Valor_USD', 'Peso_%', 'Tickers']])
 
 
+def ganancia_por_sector(resumen, exposiciones):
+    """Ganancia / pérdida aproximada por sector. Cada ticker reparte su costo y su valor actual
+    entre sus sectores con la misma fracción de `exposiciones` (ver pesos_por_sector): una acción
+    va completa a su sector y un ETF se divide según su composición de hoy, suponiendo que todas
+    sus partes rindieron lo mismo que el ETF. Solo entran los tickers con precio actual.
+    Columnas: Sector, Costo_USD, Valor_USD, Ganancia_USD, Ganancia_% (sobre lo invertido en el
+    sector), Aporte_% (puntos que suma a la ganancia % de toda la cartera) y Tickers."""
+    columnas = ['Sector', 'Costo_USD', 'Valor_USD', 'Ganancia_USD', 'Ganancia_%', 'Aporte_%', 'Tickers']
+    filas = []
+    for _, fila in resumen.iterrows():
+        costo, valor = fila['Costo_USD'], fila['Valor_USD']
+        if pd.isna(costo) or pd.isna(valor) or costo <= 0:
+            continue
+        reparto = exposiciones.get(fila['Ticker']) or {SIN_SECTOR: 1.0}
+        for sector, fraccion in reparto.items():
+            if fraccion > 0:
+                filas.append({'Sector': sector, 'Ticker': fila['Ticker'], 'Costo_USD': costo * fraccion,
+                              'Valor_USD': valor * fraccion, 'Ganancia_USD': (valor - costo) * fraccion})
+    if not filas:
+        return pd.DataFrame(columns=columnas)
+    datos = pd.DataFrame(filas)
+    # Tickers de cada sector, del que más ganancia aporta (en valor absoluto) al que menos
+    tickers = (datos.assign(orden=datos['Ganancia_USD'].abs()).sort_values('orden', ascending=False)
+               .groupby('Sector', sort=False)['Ticker'].agg(lambda t: ', '.join(dict.fromkeys(t))))
+    res = datos.groupby('Sector')[['Costo_USD', 'Valor_USD', 'Ganancia_USD']].sum()
+    res['Ganancia_%'] = res['Ganancia_USD'] / res['Costo_USD'] * 100
+    res['Aporte_%'] = res['Ganancia_USD'] / res['Costo_USD'].sum() * 100
+    res['Tickers'] = tickers
+    return res.sort_values('Ganancia_USD', ascending=False).reset_index()[columnas]
+
+
 def totales(lotes):
     """Costo, valor y ganancia de la cartera, solo con las compras que tienen precio actual."""
     con_precio = lotes[lotes['Precio_Actual'].notna()] if not lotes.empty else lotes

@@ -138,3 +138,21 @@ def test_pesos_por_sector():
     assert r.loc['Tecnología', 'Tickers'] == 'MSFT, VOO'      # el que más aporta primero
     assert r.index[0] == 'Tecnología'
     assert pf.pesos_por_sector(resumen.iloc[3:], {}).empty
+
+
+def test_ganancia_por_sector():
+    resumen = pd.DataFrame({'Ticker': ['VOO', 'MSFT', 'XYZ', 'ZZZ'],
+                            'Costo_USD': [800.0, 600.0, 400.0, 100.0],
+                            'Valor_USD': [1000.0, 500.0, 500.0, float('nan')]})
+    exposiciones = {'VOO': {'Tecnología': 0.25, 'Financiero': 0.75}, 'MSFT': {'Tecnología': 1.0}}
+    r = pf.ganancia_por_sector(resumen, exposiciones).set_index('Sector')
+    # Tecnología: VOO 200 → 250 (+50) y MSFT 600 → 500 (-100)
+    assert r.loc['Tecnología', 'Ganancia_USD'] == pytest.approx(-50)
+    assert r.loc['Tecnología', 'Ganancia_%'] == pytest.approx(-50 / 800 * 100)
+    assert r.loc['Financiero', 'Ganancia_USD'] == pytest.approx(150)
+    assert r.loc['Sin dato', 'Ganancia_USD'] == pytest.approx(100)     # XYZ; ZZZ no tiene precio
+    # Los aportes suman la ganancia % de la cartera con precio: 200 / 1800
+    assert r['Aporte_%'].sum() == pytest.approx(200 / 1800 * 100)
+    assert r.index.tolist() == ['Financiero', 'Sin dato', 'Tecnología']
+    assert r.loc['Tecnología', 'Tickers'] == 'MSFT, VOO'
+    assert pf.ganancia_por_sector(resumen.iloc[3:], {}).empty

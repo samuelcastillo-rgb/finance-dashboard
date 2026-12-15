@@ -181,6 +181,25 @@ def grafico_pesos_sector(sectores):
     return aplicar_estilo_grafico(fig, altura=max(300, 30 * len(datos) + 90))
 
 
+def grafico_ganancia_por_sector(sectores):
+    """Barras horizontales con la ganancia / pérdida aproximada de cada sector
+    (finanzas.portafolio.ganancia_por_sector)."""
+    datos = sectores.sort_values('Ganancia_USD')
+    colores = [PALETA['primario'] if v >= 0 else PALETA['riesgo'] for v in datos['Ganancia_USD']]
+    fig = go.Figure(go.Bar(
+        x=datos['Ganancia_USD'], y=datos['Sector'], orientation='h', marker_color=colores,
+        text=[f'{p:+.1f}%' for p in datos['Ganancia_%']], textposition='outside', cliponaxis=False,
+        customdata=datos[['Ganancia_%', 'Aporte_%', 'Costo_USD', 'Tickers']],
+        hovertemplate='<b>%{y}</b><br>%{x:+,.2f} USD (%{customdata[0]:+.2f}% sobre $%{customdata[2]:,.0f})'
+                      '<br>Aporta %{customdata[1]:+.2f} pts a tu cartera<br>%{customdata[3]}<extra></extra>'))
+    fig.update_layout(xaxis_title='Ganancia / pérdida aproximada (USD)', yaxis_title=None)
+    # Espacio para las etiquetas de % a la derecha (o a la izquierda en las pérdidas)
+    bajo, alto = min(datos['Ganancia_USD'].min(), 0), max(datos['Ganancia_USD'].max(), 0)
+    margen = max(alto - bajo, 1) * 0.16
+    fig.update_xaxes(range=[bajo - (margen if bajo < 0 else 0), alto + (margen if alto > 0 else 0)])
+    return aplicar_estilo_grafico(fig, altura=max(240, 34 * len(datos) + 90))
+
+
 def grafico_ganancia_por_ticker(resumen):
     datos = resumen.dropna(subset=['Ganancia_USD']).sort_values('Ganancia_USD')
     colores = [PALETA['primario'] if v >= 0 else PALETA['riesgo'] for v in datos['Ganancia_USD']]
